@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Convertisseur de devises</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--muted:#9aa4b2;--accent:#06b6d4;--glass:rgba(255,255,255,0.03)}
+    html,body{background:#0e57ff;display:flex;align-items:center;justify-content:center;padding:24px;color:#e6eef6}
+    body{background:linear-gradient(180deg,#071022 0%, #071829 60%);display:flex;align-items:center;justify-content:center;padding:24px;color:#e6eef6}
+    .card{width:100%;max-width:720px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:12px;padding:20px;box-shadow:0 8px 30px rgba(2,6,23,0.6);backdrop-filter:blur(6px)}
+    h1{margin:0 0 8px;font-size:20px}
+    p.lead{margin:0 0 18px;color:var(--muted)}
+
+    form{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end}
+    .field{display:flex;flex-direction:column}
+    label{font-size:13px;color:var(--muted);margin-bottom:6px}
+    input[type=number],select{padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:var(--glass);color:inherit;outline:none}
+    .actions{grid-column:1/-1;display:flex;gap:8px;align-items:center}
+    button{padding:10px 14px;border-radius:10px;border:0;background:linear-gradient(90deg,var(--accent),#0ea5a3);color:#022;cursor:pointer;font-weight:600}
+    button.secondary{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted);font-weight:500}
+    .swap{display:inline-flex;align-items:center;justify-content:center;padding:8px;border-radius:8px;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.03);cursor:pointer}
+    .result{margin-top:14px;padding:14px;border-radius:10px;background:linear-gradient(180deg, rgba(6,182,212,0.06), rgba(6,182,212,0.02));color:#dff9fb}
+    .muted{color:var(--muted);font-size:13px}
+    .history{margin-top:12px;display:flex;flex-direction:column;gap:6px}
+    .history-item{padding:8px;border-radius:8px;background:rgba(255,255,255,0.02);font-size:14px}
+    footer{margin-top:14px;color:var(--muted);font-size:13px}
+    @media(max-width:640px){form{grid-template-columns:1fr} .actions{flex-direction:column;align-items:stretch}}
+    nav {
+    margin-bottom: 20px;
+  }
+  </style>
+  
+</head>
+<body>
+  <main class="card" role="main">
+    <h1>Convertisseur de devises</h1>
+    <p class="lead">Entrez un montant, choisissez les devises, puis cliquez sur <strong>Convertir</strong>. Les taux proviennent d'<em>exchangerate.host</em> (gratuit, sans clé API). Un jeu de secours local est utilisé si le service est inaccessible.</p>
+
+    <form id="fxForm" onsubmit="return false;">
+      <div class="field">
+        <label for="amount">Montant</label>
+        <input id="amount" type="number" step="any" min="0" value="1" required aria-label="Montant à convertir">
+      </div>
+
+      <div class="field">
+        <label for="from">De</label>
+        <select id="from" aria-label="Devise source"></select>
+      </div>
+
+      <div class="field">
+        <label for="to">Vers</label>
+        <select id="to" aria-label="Devise cible"></select>
+      </div>
+
+      <div class="field">
+        <label>&nbsp;</label>
+        <div style="display:flex;gap:8px">
+          <button id="convert">Convertir</button>
+          <button id="swap" class="secondary" type="button">Permuter</button>
+          <button id="copy" class="secondary" type="button">Copier le résultat</button>
+        </div>
+      </div>
+
+      <div class="actions">
+        <div class="muted">Taux source: <span id="rateInfo">—</span></div>
+        <div style="margin-left:auto" class="muted">Dernière mise à jour: <span id="updated">—</span></div>
+      </div>
+
+    </form>
+
+    <div id="result" class="result" aria-live="polite" style="display:none"></div>
+
+    <div class="history" id="history" aria-label="Historique des conversions"></div>
+
+    <footer>Fonctionne hors clé API — utilise <code>https://api.exchangerate.host/convert</code>. En cas d'échec, un petit jeu de taux sauvegardés localement est utilisé.</footer>
+  </main>
+
+  <script>
+    // Liste de devises courantes (symbole, nom optionnel)
+    const currencies = [
+      'USD','EUR','GBP','JPY','CHF','CAD','AUD','CNY','HKD','SGD','INR','RUB','ZAR','NGN','MAD','XAF','XOF'
+    ];
+
+    const fromEl = document.getElementById('from');
+    const toEl = document.getElementById('to');
+    const amountEl = document.getElementById('amount');
+    const convertBtn = document.getElementById('convert');
+    const swapBtn = document.getElementById('swap');
+    const copyBtn = document.getElementById('copy');
+    const resultEl = document.getElementById('result');
+    const rateInfo = document.getElementById('rateInfo');
+    const updatedEl = document.getElementById('updated');
+    const historyEl = document.getElementById('history');
+
+    // Petit jeu de secours si l'API est inaccessible
+    const fallback = {
+      base: 'USD',
+      date: new Date().toISOString().split('T')[0],
+      rates: { EUR:0.92, GBP:0.79, JPY:157.5, XAF:611, XOF:612, NGN:775 }
+    };
+
+    function populateSelects(){
+      currencies.forEach(cur=>{
+        const o1 = document.createElement('option'); o1.value=cur; o1.textContent=cur; fromEl.appendChild(o1);
+        const o2 = document.createElement('option'); o2.value=cur; o2.textContent=cur; toEl.appendChild(o2);
+      });
+      fromEl.value = 'USD';
+      toEl.value = 'EUR';
+    }
+
+    async function convert(){
+      const from = fromEl.value;
+      const to = toEl.value;
+      const amount = parseFloat(amountEl.value) || 0;
+      if(amount < 0){ alert('Entrez un montant positif'); return }
+
+      showProcessing();
+      const url = `https://api.exchangerate.host/convert?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&amount=${encodeURIComponent(amount)}`;
+
+      try{
+        const resp = await fetch(url);
+        if(!resp.ok) throw new Error('API non disponible');
+        const data = await resp.json();
+        if(data && data.result != null){
+          displayResult(data, from, to, amount);
+          pushHistory({from,to,amount,rate:data.info?.rate ?? (data.result/amount), date:data.date});
+        } else throw new Error('Réponse inattendue');
+      }catch(err){
+        // fallback: calcul approximatif avec taux en base USD
+        console.warn('API failed, using fallback', err);
+        const rate = estimateRateWithFallback(from,to);
+        const converted = amount * rate;
+        const display = {
+          result: converted,
+          info: { rate },
+          date: fallback.date
+        };
+        displayResult(display, from, to, amount, true);
+        pushHistory({from,to,amount,rate,date:fallback.date, fallback:true});
+      }
+    }
+
+    function estimateRateWithFallback(from,to){
+      // if both in fallback.rates or one is base
+      const base = fallback.base;
+      const r = fallback.rates;
+      function toBase(cur){
+        if(cur === base) return 1;
+        if(r[cur]) return r[cur];
+        // approximate unknown as 1 for safety
+        return 1;
+      }
+      // fallback rates are expressed as 1 USD = X cur ; to get from->to: rate = toBase(to)/toBase(from)
+      const rate = toBase(to)/toBase(from);
+      return rate;
+    }
+
+    function displayResult(data, from, to, amount, usedFallback=false){
+      const rate = data.info?.rate ?? data.info?.rate ?? (data.result/amount);
+      const formatted = formatCurrency(data.result, to);
+      resultEl.style.display='block';
+      resultEl.innerHTML = `
+        <div style="font-weight:700;font-size:18px">${amount} ${from} → ${formatted}</div>
+        <div class="muted">1 ${from} = ${formatNumber(rate)} ${to} ${usedFallback?'<span style="opacity:0.8">(taux approximatif)</span>':''}</div>
+      `;
+      rateInfo.textContent = `${formatNumber(rate)} ${to}/${from}`;
+      updatedEl.textContent = data.date || new Date().toISOString().split('T')[0];
+    }
+
+    function formatCurrency(value, currency){
+      try{
+        return new Intl.NumberFormat(undefined, { style:'currency', currency }).format(value);
+      }catch(e){
+        // fallback simple
+        return `${formatNumber(value)} ${currency}`;
+      }
+    }
+
+    function formatNumber(v){
+      return Number(v).toLocaleString(undefined, {maximumFractionDigits:6});
+    }
+
+    function showProcessing(){
+      resultEl.style.display='block';
+      resultEl.innerHTML = '<div class="muted">Conversion en cours…</div>';
+    }
+
+    function pushHistory(entry){
+      const div = document.createElement('div');
+      div.className='history-item';
+      div.textContent = `${entry.amount} ${entry.from} → ${formatNumber(entry.amount * entry.rate)} ${entry.to} — taux: ${formatNumber(entry.rate)} (${entry.date})${entry.fallback? ' (fallback)':''}`;
+      historyEl.prepend(div);
+    }
+
+    // Swap handler
+    swapBtn.addEventListener('click', ()=>{
+      const a = fromEl.value; fromEl.value = toEl.value; toEl.value = a;
+    });
+
+    // Convert handler
+    convertBtn.addEventListener('click', convert);
+
+    // Copy result
+    copyBtn.addEventListener('click', ()=>{
+      if(resultEl.style.display==='none') return alert('Aucun résultat à copier');
+      const text = resultEl.innerText;
+      navigator.clipboard?.writeText(text).then(()=>{
+        copyBtn.textContent='Copié!';
+        setTimeout(()=>copyBtn.textContent='Copier le résultat',1200);
+      }).catch(()=>alert('Impossible de copier')); 
+    });
+
+    // Populate and init
+    populateSelects();
+
+    // small convenience: press Enter on amount to convert
+    amountEl.addEventListener('keydown', (e)=>{ if(e.key==='Enter'){ e.preventDefault(); convert(); } });
+
+    // Pre-populate history from localStorage (optional)
+    try{
+      const saved = JSON.parse(localStorage.getItem('fx_history')||'[]');
+      saved.forEach(s=>pushHistory(s));
+    }catch(e){/*ignore*/}
+
+    // Save history on unload
+    window.addEventListener('beforeunload', ()=>{
+      const items = Array.from(historyEl.children).slice(0,10).map(el=>({text:el.innerText}));
+      // minimal persistence: we don't reconstruct full entries here; this is optional
+      localStorage.setItem('fx_history', JSON.stringify([]));
+    });
+
+  </script>
+</body>
+</html>
